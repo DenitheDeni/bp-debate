@@ -1187,8 +1187,24 @@
             <div style="font-size:0.68rem;text-transform:uppercase;color:var(--muted);letter-spacing:0.06em;">Share Room Code</div>
             <div id="roomCodeText" class="room-code-val">------</div>
           </div>
-          <button id="copyRoomCodeBtn" class="btn-secondary auto" type="button" style="padding:5px 10px;font-size:0.78rem;">Copy</button>
+          <div class="row auto" style="gap:5px;">
+            <button id="copyRoomCodeBtn" class="btn-secondary auto" type="button" style="padding:5px 9px;font-size:0.76rem;">Copy</button>
+            <button id="copyInviteLinkBtn" class="btn-secondary auto" type="button" style="padding:5px 9px;font-size:0.76rem;" title="Copy direct invite link with room code">Link</button>
+          </div>
         </div>
+
+        <div id="roomVoiceControls" style="display:none;margin:8px 0;padding:8px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--border);">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+            <span style="font-size:0.74rem;font-weight:700;color:var(--text-soft);">Live Partner Voice</span>
+            <span id="roomVoicePill" class="room-status-pill">Waiting</span>
+          </div>
+          <div class="row">
+            <button id="roomVoiceMuteBtn" class="btn-secondary" type="button" style="padding:5px 8px;font-size:0.78rem;">🎙️ Mic: Live</button>
+            <button id="roomVoiceReconnectBtn" class="btn-ghost auto" type="button" style="padding:5px 8px;font-size:0.75rem;" title="Reconnect live audio call">Reconnect</button>
+            <button id="unlockRemoteAudioBtn" class="btn-gold auto" type="button" style="display:none;padding:5px 9px;font-size:0.76rem;">🔊 Hear Partner</button>
+          </div>
+        </div>
+        <audio id="remoteVoiceAudio" autoplay playsinline style="display:none;"></audio>
 
         <div id="localPartnerNameBox" style="display:none;margin-bottom:8px;">
           <label for="localPartnerNameInput" style="margin-top:0;">Partner's Name</label>
@@ -1235,8 +1251,8 @@
           </select>
           <button id="swapOrderBtn" class="btn-secondary auto" type="button" title="Swap speaking order">⇄ Swap</button>
         </div>
-        <div id="guestLockedNote" class="hint" style="display:none;color:var(--gold);margin-top:6px;">
-          Connected as guest — the host controls round setup and starts the debate.
+        <div id="guestLockedNote" class="hint" style="display:none;color:var(--gov);margin-top:6px;">
+          Synced with host — both screens match! Either of you can edit setup, open Prep, or click Start Debate.
         </div>
       </div>
     </div>
@@ -1368,6 +1384,8 @@
         <span id="retryStatus" style="font-size:0.8rem;color:var(--gold);"></span>
       </div>
       <div class="row auto">
+        <button id="floorUnlockAudioBtn" class="btn-gold auto" type="button" style="display:none;">🔊 Click to Hear Partner</button>
+        <button id="floorRoomMicBtn" class="btn-secondary auto" type="button" style="display:none;">🎙️ Room Mic: Live</button>
         <button id="callPoiBtn" class="btn-gold auto" disabled>Offer POI</button>
         <button id="floorPauseBtn" class="btn-secondary auto" disabled>Pause</button>
         <button id="skipSpeechBtn" class="btn-ghost auto" disabled>Skip Voice</button>
@@ -1830,6 +1848,15 @@ const roomActiveControls = document.getElementById("roomActiveControls");
 const roomCodeDisplayBox = document.getElementById("roomCodeDisplayBox");
 const roomCodeText = document.getElementById("roomCodeText");
 const copyRoomCodeBtn = document.getElementById("copyRoomCodeBtn");
+const copyInviteLinkBtn = document.getElementById("copyInviteLinkBtn");
+const roomVoiceControls = document.getElementById("roomVoiceControls");
+const roomVoicePill = document.getElementById("roomVoicePill");
+const roomVoiceMuteBtn = document.getElementById("roomVoiceMuteBtn");
+const roomVoiceReconnectBtn = document.getElementById("roomVoiceReconnectBtn");
+const unlockRemoteAudioBtn = document.getElementById("unlockRemoteAudioBtn");
+const remoteVoiceAudio = document.getElementById("remoteVoiceAudio");
+const floorRoomMicBtn = document.getElementById("floorRoomMicBtn");
+const floorUnlockAudioBtn = document.getElementById("floorUnlockAudioBtn");
 const localPartnerNameBox = document.getElementById("localPartnerNameBox");
 const localPartnerNameInput = document.getElementById("localPartnerNameInput");
 const roomPeerLabel = document.getElementById("roomPeerLabel");
@@ -1845,6 +1872,15 @@ const guestLockedNote = document.getElementById("guestLockedNote");
 
 // Partner Room Runtime State
 const PEER_PREFIX = "bpchamber26-";
+const PEER_CONFIG = {
+  config: {
+    iceServers: [
+      { urls: "stun:stun.l.google.com:19302" },
+      { urls: "stun:stun1.l.google.com:19302" },
+      { urls: "stun:stun2.l.google.com:19302" }
+    ]
+  }
+};
 let sessionMode = "solo"; // "solo" | "partner"
 let roomRole = "none";    // "none" | "host" | "guest" | "local"
 let peerObj = null;
@@ -1857,6 +1893,26 @@ let guestWaitingForPoiAck = false;
 let liveHumanPoiHandler = null; // triggers incoming human-to-human POI alert during speech turn!
 let sharedNotesSyncTimer = null;
 let applyingRemoteNotes = false;
+let applyingRemoteSetup = false;
+
+// Live Partner Voice (PeerJS WebRTC MediaConnection)
+let localVoiceStream = null;
+let hasRealLocalMic = false;
+let silentFallbackCtx = null;
+let activeMediaCall = null;
+let roomMicMuted = false;
+let remotePartnerMicMuted = false;
+let voiceCallConnected = false;
+let remoteAudioBlocked = false;
+
+// Synced Chamber Playback & Live Human Transcript State
+let guestIsRunning = false;
+let guestActiveCard = null;    // { speakerIdx, bodyEl, lastSpan, entryObj, poiDiv, isJudge }
+let remoteHumanLiveCards = {}; // speakerIdx -> { cardEl, bodyEl, metaEl, textSpan, interimSpan, speakerName }
+let guestSpeechQueue = [];
+let guestDrainingQueue = false;
+let guestQueueToken = 0;
+let activeHumanSpeechEmitter = null;
 const lengthSelect = document.getElementById("lengthSelect");
 const rateRange = document.getElementById("rateRange");
 const rateVal = document.getElementById("rateVal");
@@ -2236,6 +2292,7 @@ muteBtn.addEventListener("click", () => {
   isMuted = !isMuted;
   muteBtn.textContent = isMuted ? "Voice: OFF" : "Voice: ON";
   if (isMuted) {
+    if (typeof clearGuestSpeechQueue === "function") clearGuestSpeechQueue();
     if (typeof stopDrillAudio === "function") stopDrillAudio();
     if (typeof hardCancelSpeech === "function") hardCancelSpeech();
     else window.speechSynthesis.cancel();
@@ -2558,10 +2615,8 @@ function updateWhoSpeaksFirstLabels() {
   if (optPartner) optPartner.textContent = `${guestName} 1st (${r1}) → ${hostName} 2nd (${r2})`;
 }
 
-function broadcastSetupSync() {
-  if (roomRole !== "host" || !isRemotePeerConnected()) return;
-  sendPeerMsg({
-    type: "setup_sync",
+function getCurrentSetupPayload() {
+  return {
     roundMode: roundModeSelect.value,
     partnerMatchMode: partnerMatchModeSelect.value,
     partnerBench: partnerBenchSelect.value,
@@ -2570,19 +2625,338 @@ function broadcastSetupSync() {
     motion: motionInput.value,
     infoslide: activeInfoslide,
     personalityTags: PERSONALITIES.map(p => p.tag),
-    hostName: getMyDisplayName()
-  });
+    hostName: roomRole === "host" ? getMyDisplayName() : remotePartnerName
+  };
+}
+
+function broadcastSetupSync() {
+  if (applyingRemoteSetup) return;
+  if (!isRemotePeerConnected()) return;
+  if (roomRole === "host") {
+    sendPeerMsg({ type: "setup_sync", ...getCurrentSetupPayload() });
+  } else if (roomRole === "guest") {
+    sendPeerMsg({ type: "req_setup_update", ...getCurrentSetupPayload() });
+  }
+}
+
+function applySetupPayload(msg) {
+  applyingRemoteSetup = true;
+  try {
+    if (msg.hostName && roomRole === "guest") remotePartnerName = msg.hostName;
+    if (msg.roundMode) roundModeSelect.value = msg.roundMode;
+    if (msg.partnerMatchMode) partnerMatchModeSelect.value = msg.partnerMatchMode;
+    if (msg.partnerBench) partnerBenchSelect.value = msg.partnerBench;
+    if (msg.versusMatchup) versusMatchupSelect.value = msg.versusMatchup;
+    if (msg.whoSpeaksFirst) whoSpeaksFirstSelect.value = msg.whoSpeaksFirst;
+    if (typeof msg.motion === "string") {
+      motionInput.value = msg.motion;
+      if (msg.motion.trim()) activeMotionDisplay.textContent = msg.motion.trim();
+    }
+    if (typeof msg.infoslide === "string") {
+      activeInfoslide = msg.infoslide;
+      if (activeInfoslide) {
+        activeInfoslideDisplay.innerHTML = `<b>Infoslide:</b> ${activeInfoslide}`;
+        activeInfoslideDisplay.classList.add("show");
+      } else {
+        activeInfoslideDisplay.classList.remove("show");
+      }
+    }
+    if (Array.isArray(msg.personalityTags) && msg.personalityTags.length === PERSONALITIES.length) {
+      const byTag = Object.fromEntries(PERSONALITIES.map(p => [p.tag, p]));
+      const reordered = msg.personalityTags.map(t => byTag[t]).filter(Boolean);
+      if (reordered.length === PERSONALITIES.length) {
+        PERSONALITIES = reordered;
+        loadVoices();
+      }
+    }
+    syncRoundModeUI();
+  } finally {
+    applyingRemoteSetup = false;
+  }
 }
 
 function applyGuestControlLock(isGuest) {
-  const lockIds = [
-    roundModeSelect, partnerMatchModeSelect, partnerBenchSelect, versusMatchupSelect,
-    whoSpeaksFirstSelect, swapOrderBtn, motionInput, bankMotionBtn, newsMotionBtn,
-    aiMotionBtn, shuffleAllBtn, shuffleStyleBtn, startBtn
-  ];
-  lockIds.forEach(el => { if (el) el.disabled = isGuest; });
+  // Keep both Host and Guest screens identical & interactive!
   guestLockedNote.style.display = isGuest ? "block" : "none";
-  startBtn.textContent = isGuest ? "Waiting for Host..." : "▶ Start Debate";
+  startBtn.textContent = "▶ Start Debate";
+  if (!isRunning && !guestIsRunning) startBtn.disabled = false;
+}
+
+// ==================== 5B. LIVE PARTNER VOICE (PEERJS WEBRTC AUDIO) ====================
+function createSilentAudioStream() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!silentFallbackCtx) silentFallbackCtx = new AudioCtx();
+    const dest = silentFallbackCtx.createMediaStreamDestination();
+    return dest.stream;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function ensureLocalVoiceStream(forceRetryMic = false) {
+  if (localVoiceStream && (hasRealLocalMic || !forceRetryMic)) {
+    localVoiceStream.getAudioTracks().forEach(t => { t.enabled = !roomMicMuted; });
+    return localVoiceStream;
+  }
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
+        },
+        video: false
+      });
+      if (localVoiceStream && localVoiceStream !== stream) {
+        localVoiceStream.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
+      }
+      localVoiceStream = stream;
+      hasRealLocalMic = true;
+      localVoiceStream.getAudioTracks().forEach(t => { t.enabled = !roomMicMuted; });
+      updateRoomVoiceUI();
+      return localVoiceStream;
+    } catch (_) {
+      hasRealLocalMic = false;
+    }
+  }
+  // Fallback silent stream so receive-only users can still HEAR their partner!
+  localVoiceStream = createSilentAudioStream();
+  updateRoomVoiceUI();
+  return localVoiceStream;
+}
+
+function updateRoomVoiceUI() {
+  const inRemoteRoom = (roomRole === "host" || roomRole === "guest");
+  roomVoiceControls.style.display = inRemoteRoom ? "block" : "none";
+  floorRoomMicBtn.style.display = isRemotePeerConnected() ? "inline-block" : "none";
+  unlockRemoteAudioBtn.style.display = remoteAudioBlocked ? "inline-block" : "none";
+  floorUnlockAudioBtn.style.display = remoteAudioBlocked ? "inline-block" : "none";
+
+  if (!inRemoteRoom) return;
+
+  if (!isRemotePeerConnected()) {
+    roomVoicePill.textContent = "Waiting";
+    roomVoicePill.className = "room-status-pill waiting";
+  } else if (remoteAudioBlocked) {
+    roomVoicePill.textContent = "Click Hear Partner";
+    roomVoicePill.className = "room-status-pill waiting";
+  } else if (voiceCallConnected) {
+    roomVoicePill.textContent = hasRealLocalMic
+      ? (remotePartnerMicMuted ? "Live (Partner muted)" : "Voice Live")
+      : "Listen-Only";
+    roomVoicePill.className = "room-status-pill connected";
+  } else {
+    roomVoicePill.textContent = "Connecting audio...";
+    roomVoicePill.className = "room-status-pill waiting";
+  }
+
+  let micLabel = "🎙️ Room Mic: Live";
+  let micClass = "btn-secondary";
+  if (!hasRealLocalMic) {
+    micLabel = "🎙️ Enable Mic";
+    micClass = "btn-gold";
+  } else if (roomMicMuted) {
+    micLabel = "🔇 Room Mic: Muted";
+    micClass = "btn-opp";
+  }
+  roomVoiceMuteBtn.textContent = micLabel;
+  roomVoiceMuteBtn.className = micClass;
+  floorRoomMicBtn.textContent = micLabel;
+  floorRoomMicBtn.className = micClass + " auto";
+}
+
+function attachRemoteVoiceStream(remoteStream) {
+  if (!remoteStream) return;
+  remoteVoiceAudio.srcObject = remoteStream;
+  remoteVoiceAudio.muted = false;
+  remoteVoiceAudio.volume = 1.0;
+  voiceCallConnected = true;
+  const playPromise = remoteVoiceAudio.play();
+  if (playPromise && typeof playPromise.then === "function") {
+    playPromise.then(() => {
+      remoteAudioBlocked = false;
+      updateRoomVoiceUI();
+    }).catch(() => {
+      remoteAudioBlocked = true;
+      updateRoomVoiceUI();
+    });
+  } else {
+    remoteAudioBlocked = false;
+    updateRoomVoiceUI();
+  }
+}
+
+function wireMediaCall(call) {
+  if (!call) return;
+  if (activeMediaCall && activeMediaCall !== call) {
+    try { activeMediaCall.close(); } catch (_) {}
+  }
+  activeMediaCall = call;
+  call.on("stream", (remoteStream) => {
+    attachRemoteVoiceStream(remoteStream);
+  });
+  call.on("close", () => {
+    if (activeMediaCall === call) {
+      activeMediaCall = null;
+      voiceCallConnected = false;
+      updateRoomVoiceUI();
+    }
+  });
+  call.on("error", () => {
+    if (activeMediaCall === call) {
+      voiceCallConnected = false;
+      updateRoomVoiceUI();
+    }
+  });
+}
+
+async function startRoomVoiceCall(forceRetryMic = false) {
+  if (!peerObj || !peerConn || !peerConn.open) return;
+  const stream = await ensureLocalVoiceStream(forceRetryMic);
+  if (!stream || !peerObj || !peerConn || !peerConn.open) return;
+  try {
+    const call = peerObj.call(peerConn.peer, stream);
+    wireMediaCall(call);
+    sendPeerMsg({ type: "voice_mute_state", muted: !hasRealLocalMic || roomMicMuted });
+    updateRoomVoiceUI();
+  } catch (_) {}
+}
+
+function attachIncomingCallListener(peer) {
+  peer.on("call", async (call) => {
+    try {
+      const stream = await ensureLocalVoiceStream(false);
+      if (stream) call.answer(stream);
+      else call.answer();
+      wireMediaCall(call);
+      sendPeerMsg({ type: "voice_mute_state", muted: !hasRealLocalMic || roomMicMuted });
+      updateRoomVoiceUI();
+    } catch (_) {}
+  });
+}
+
+async function toggleRoomMicMute() {
+  if (!hasRealLocalMic) {
+    roomMicMuted = false;
+    await startRoomVoiceCall(true);
+    return;
+  }
+  roomMicMuted = !roomMicMuted;
+  if (localVoiceStream) {
+    localVoiceStream.getAudioTracks().forEach(t => { t.enabled = !roomMicMuted; });
+  }
+  sendPeerMsg({ type: "voice_mute_state", muted: roomMicMuted });
+  updateRoomVoiceUI();
+}
+
+function unlockRemotePartnerAudio() {
+  if (!remoteVoiceAudio) return;
+  remoteVoiceAudio.muted = false;
+  remoteVoiceAudio.volume = 1.0;
+  const p = remoteVoiceAudio.play();
+  if (p && typeof p.then === "function") {
+    p.then(() => {
+      remoteAudioBlocked = false;
+      updateRoomVoiceUI();
+    }).catch(() => {});
+  } else {
+    remoteAudioBlocked = false;
+    updateRoomVoiceUI();
+  }
+}
+
+function teardownRoomVoice() {
+  if (activeMediaCall) { try { activeMediaCall.close(); } catch (_) {} activeMediaCall = null; }
+  if (localVoiceStream) {
+    localVoiceStream.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
+    localVoiceStream = null;
+  }
+  if (silentFallbackCtx) { try { silentFallbackCtx.close(); } catch (_) {} silentFallbackCtx = null; }
+  if (remoteVoiceAudio) { try { remoteVoiceAudio.pause(); } catch (_) {} remoteVoiceAudio.srcObject = null; }
+  hasRealLocalMic = false;
+  voiceCallConnected = false;
+  remoteAudioBlocked = false;
+  remotePartnerMicMuted = false;
+  roomMicMuted = false;
+  updateRoomVoiceUI();
+}
+
+// ==================== 5C. SYNCED GUEST SPEECH QUEUE & LIVE HUMAN TRANSCRIPT CARDS ====================
+function clearGuestSpeechQueue() {
+  guestQueueToken++;
+  guestSpeechQueue = [];
+  guestDrainingQueue = false;
+  hardCancelSpeech();
+}
+
+function enqueueGuestSentence(text, speakerIdx, spanEl = null) {
+  if (!text || !text.trim() || isMuted) return;
+  guestSpeechQueue.push({ text, speakerIdx, spanEl, token: guestQueueToken });
+  if (!guestDrainingQueue) drainGuestSpeechQueue();
+}
+
+async function drainGuestSpeechQueue() {
+  if (guestDrainingQueue) return;
+  guestDrainingQueue = true;
+  const myToken = guestQueueToken;
+  try {
+    while (guestSpeechQueue.length > 0 && myToken === guestQueueToken && !isMuted) {
+      const item = guestSpeechQueue.shift();
+      if (!item || item.token !== myToken) continue;
+      if (item.spanEl) item.spanEl.className = "sentence-active";
+      await speakSentenceBrowser(item.text, item.speakerIdx, false, true, false);
+      if (item.spanEl) item.spanEl.className = "";
+    }
+  } finally {
+    guestDrainingQueue = false;
+  }
+}
+
+function ensureRemoteHumanLiveCard(speakerIdx, speakerName) {
+  if (remoteHumanLiveCards[speakerIdx]) return remoteHumanLiveCards[speakerIdx];
+  const sp = SPEAKERS[speakerIdx] || SPEAKERS[0];
+  const bodyEl = addSpeechCard(sp, `${speakerName} • Live`, 0, false);
+  const cardEl = bodyEl.parentElement;
+  const metaEl = cardEl.querySelector(".speech-meta span:last-child");
+  const textSpan = document.createElement("span");
+  const interimSpan = document.createElement("span");
+  interimSpan.style.color = "#a5b4fc";
+  interimSpan.style.fontStyle = "italic";
+  textSpan.textContent = `🎤 ${speakerName} is speaking live...`;
+  bodyEl.appendChild(textSpan);
+  bodyEl.appendChild(interimSpan);
+  remoteHumanLiveCards[speakerIdx] = { cardEl, bodyEl, metaEl, textSpan, interimSpan, speakerName };
+  transcriptFeed.scrollTop = transcriptFeed.scrollHeight;
+  return remoteHumanLiveCards[speakerIdx];
+}
+
+function finalizeRemoteHumanLiveCard(speakerIdx, metaLabel, words, fullText) {
+  const rec = remoteHumanLiveCards[speakerIdx];
+  if (!rec) return null;
+  delete remoteHumanLiveCards[speakerIdx];
+  if (rec.metaEl) rec.metaEl.textContent = `${metaLabel} • ${words} words`;
+  rec.bodyEl.textContent = fullText;
+  transcriptFeed.scrollTop = transcriptFeed.scrollHeight;
+  return rec.bodyEl;
+}
+
+function setGuestDebateControlsRunning(running) {
+  guestIsRunning = running;
+  startBtn.disabled = running;
+  pauseBtn.disabled = !running;
+  floorPauseBtn.disabled = !running;
+  stopBtn.disabled = !running;
+  skipSpeechBtn.disabled = !running;
+  if (!running) {
+    skipToFeedbackBtn.style.display = "none";
+    pauseBtn.textContent = "Pause";
+    floorPauseBtn.textContent = "Pause";
+    pauseBtn.className = "btn-secondary";
+    floorPauseBtn.className = "btn-secondary auto";
+  }
 }
 
 function generateRoomCode() {
@@ -2603,18 +2977,24 @@ function teardownPartnerRoom(resetToSolo = false) {
     pendingRemotePoiResolve = null;
     fn({ text: "", wasTrimmed: false, timedOutEmpty: false });
   }
+  clearGuestSpeechQueue();
+  teardownRoomVoice();
   if (peerConn) { try { peerConn.close(); } catch (_) {} peerConn = null; }
   if (peerObj) { try { peerObj.destroy(); } catch (_) {} peerObj = null; }
   roomRole = "none";
   currentRoomCode = "";
   remotePartnerName = "Partner";
   guestWaitingForPoiAck = false;
+  guestActiveCard = null;
+  remoteHumanLiveCards = {};
+  setGuestDebateControlsRunning(false);
   roomConnectControls.style.display = "block";
   roomActiveControls.style.display = "none";
   roomCodeDisplayBox.style.display = "none";
   localPartnerNameBox.style.display = "none";
   applyGuestControlLock(false);
   setRoomStatusUI("Not connected");
+  updateRoomVoiceUI();
   if (resetToSolo) setSessionMode("solo");
   else syncRoundModeUI();
 }
@@ -2637,13 +3017,15 @@ function attachPeerDataHandlers(conn) {
   conn.on("open", () => {
     sendPeerMsg({ type: "hello", name: getMyDisplayName() });
     if (roomRole === "host") {
-      setRoomStatusUI(`Connected`, "connected");
+      setRoomStatusUI("Connected", "connected");
       roomPeerLabel.textContent = `Connected with ${remotePartnerName}`;
       broadcastSetupSync();
     } else if (roomRole === "guest") {
       setRoomStatusUI("Connected", "connected");
       roomPeerLabel.textContent = `Joined room ${currentRoomCode}`;
+      closeSettings();
     }
+    updateRoomVoiceUI();
     syncRoundModeUI();
   });
 
@@ -2653,6 +3035,8 @@ function attachPeerDataHandlers(conn) {
   });
 
   conn.on("close", () => {
+    if (activeMediaCall) { try { activeMediaCall.close(); } catch (_) {} activeMediaCall = null; }
+    voiceCallConnected = false;
     if (roomRole === "host") {
       peerConn = null;
       remotePartnerName = "Partner";
@@ -2668,11 +3052,15 @@ function attachPeerDataHandlers(conn) {
         pendingRemotePoiResolve = null;
         fn({ text: "", wasTrimmed: false, timedOutEmpty: false });
       }
+      updateRoomVoiceUI();
       syncRoundModeUI();
     } else if (roomRole === "guest") {
+      clearGuestSpeechQueue();
+      setGuestDebateControlsRunning(false);
       setRoomStatusUI("Disconnected", "error");
       roomPeerLabel.textContent = "Host ended the room.";
       applyGuestControlLock(false);
+      updateRoomVoiceUI();
     }
   });
 
@@ -2692,36 +3080,108 @@ async function handlePeerMessage(msg) {
       roomPeerLabel.textContent = roomRole === "host"
         ? `Partner joined: ${remotePartnerName}`
         : `Connected to host: ${remotePartnerName}`;
-      if (roomRole === "host") broadcastSetupSync();
+      if (roomRole === "host") {
+        broadcastSetupSync();
+        startRoomVoiceCall(false); // Auto-connect live WebRTC voice once Guest is ready!
+      }
+      updateRoomVoiceUI();
       syncRoundModeUI();
+      break;
+    }
+
+    case "voice_mute_state": {
+      remotePartnerMicMuted = !!msg.muted;
+      updateRoomVoiceUI();
       break;
     }
 
     case "setup_sync": {
       if (roomRole !== "guest") return;
-      if (msg.hostName) remotePartnerName = msg.hostName;
-      if (msg.roundMode) roundModeSelect.value = msg.roundMode;
-      if (msg.partnerMatchMode) partnerMatchModeSelect.value = msg.partnerMatchMode;
-      if (msg.partnerBench) partnerBenchSelect.value = msg.partnerBench;
-      if (msg.versusMatchup) versusMatchupSelect.value = msg.versusMatchup;
-      if (msg.whoSpeaksFirst) whoSpeaksFirstSelect.value = msg.whoSpeaksFirst;
-      if (typeof msg.motion === "string") {
+      applySetupPayload(msg);
+      break;
+    }
+
+    case "req_setup_update": {
+      if (roomRole !== "host") return;
+      applySetupPayload(msg);
+      broadcastSetupSync();
+      break;
+    }
+
+    case "req_ai_motion": {
+      if (roomRole !== "host") return;
+      aiMotionBtn.click();
+      break;
+    }
+
+    case "req_news_motion": {
+      if (roomRole !== "host") return;
+      newsMotionBtn.click();
+      break;
+    }
+
+    case "req_start_debate": {
+      if (roomRole !== "host") return;
+      if (!isRunning) runDebate();
+      break;
+    }
+
+    case "req_toggle_pause": {
+      if (roomRole !== "host") return;
+      togglePause();
+      break;
+    }
+
+    case "req_stop_debate": {
+      if (roomRole !== "host") return;
+      stopBtn.click();
+      break;
+    }
+
+    case "req_skip_speech": {
+      if (roomRole !== "host") return;
+      skipSpeechBtn.click();
+      break;
+    }
+
+    case "req_skip_to_feedback": {
+      if (roomRole !== "host") return;
+      skipToFeedbackBtn.click();
+      break;
+    }
+
+    case "host_alert": {
+      if (msg.message) {
+        floorStatus.textContent = "⚠️ " + msg.message;
+        floorStatus.className = "status-pill";
+        alert(msg.message);
+      }
+      break;
+    }
+
+    case "prep_sync": {
+      if (typeof msg.motion === "string" && msg.motion.trim()) {
         motionInput.value = msg.motion;
-        activeMotionDisplay.textContent = msg.motion || activeMotionDisplay.textContent;
+        activeMotionDisplay.textContent = msg.motion;
       }
-      activeInfoslide = msg.infoslide || "";
-      if (activeInfoslide) {
-        activeInfoslideDisplay.innerHTML = `<b>Infoslide:</b> ${activeInfoslide}`;
-        activeInfoslideDisplay.classList.add("show");
-      } else {
-        activeInfoslideDisplay.classList.remove("show");
+      if (msg.action === "open") {
+        prepRoom.classList.add("show");
+        prepRoom.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        updatePartnerLabel();
+      } else if (msg.action === "start") {
+        prepRoom.classList.add("show");
+        if (typeof msg.secondsLeft === "number") prepSecondsLeft = msg.secondsLeft;
+        startPrepTimer(true);
+      } else if (msg.action === "pause") {
+        if (typeof msg.secondsLeft === "number") prepSecondsLeft = msg.secondsLeft;
+        stopPrepTimer(true);
+        renderPrepClock();
+      } else if (msg.action === "reset") {
+        stopPrepTimer(true);
+        prepSecondsLeft = typeof msg.secondsLeft === "number" ? msg.secondsLeft : 15 * 60;
+        renderPrepClock();
+        prepToggleTimerBtn.textContent = prepSecondsLeft === 300 ? "▶ Start 5:00" : "▶ Start 15:00";
       }
-      if (Array.isArray(msg.personalityTags) && msg.personalityTags.length === PERSONALITIES.length) {
-        const byTag = Object.fromEntries(PERSONALITIES.map(p => [p.tag, p]));
-        const reordered = msg.personalityTags.map(t => byTag[t]).filter(Boolean);
-        if (reordered.length === PERSONALITIES.length) PERSONALITIES = reordered;
-      }
-      syncRoundModeUI();
       break;
     }
 
@@ -2744,19 +3204,61 @@ async function handlePeerMessage(msg) {
 
     case "debate_start": {
       if (roomRole !== "guest") return;
-      stopPrepTimer();
+      clearGuestSpeechQueue();
+      stopPrepTimer(true);
       prepRoom.classList.remove("show");
       transcriptFeed.innerHTML = "";
       transcriptEntries = [];
+      guestActiveCard = null;
+      remoteHumanLiveCards = {};
       currentMotionLog = msg.motion || motionInput.value;
       activeMotionDisplay.textContent = currentMotionLog;
+      activeInfoslide = msg.infoslide || "";
+      if (activeInfoslide) {
+        activeInfoslideDisplay.innerHTML = `<b>Infoslide:</b> ${activeInfoslide}`;
+        activeInfoslideDisplay.classList.add("show");
+      } else {
+        activeInfoslideDisplay.classList.remove("show");
+      }
+      setGuestDebateControlsRunning(true);
       floorStatus.textContent = "📢 Motion announced — debate starting...";
       floorStatus.className = "status-pill";
       callPoiBtn.disabled = true;
       guestPoiContext = null;
       if (!isMuted && currentMotionLog) {
-        speakSentenceBrowser("The motion for this round is: " + currentMotionLog, JUDGE_VOICE_IDX, false, true);
+        enqueueGuestSentence("The motion for this round is: " + currentMotionLog, JUDGE_VOICE_IDX);
       }
+      break;
+    }
+
+    case "debate_pause_sync": {
+      if (roomRole !== "guest") return;
+      const paused = !!msg.paused;
+      const label = paused ? "▶ Resume" : "⏸ Pause";
+      pauseBtn.textContent = label;
+      floorPauseBtn.textContent = label;
+      pauseBtn.className = paused ? "btn-gold auto" : "btn-secondary auto";
+      floorPauseBtn.className = paused ? "btn-gold auto" : "btn-secondary auto";
+      if (paused) {
+        clearGuestSpeechQueue();
+        floorStatus.textContent = "⏸ Debate Paused — Click Resume to continue";
+        floorStatus.className = "status-pill protected";
+      } else {
+        floorStatus.textContent = "▶ Resuming debate...";
+        floorStatus.className = "status-pill";
+      }
+      break;
+    }
+
+    case "speech_skip_sync": {
+      if (roomRole !== "guest") return;
+      clearGuestSpeechQueue();
+      break;
+    }
+
+    case "skip_feedback_btn": {
+      if (roomRole !== "guest") return;
+      skipToFeedbackBtn.style.display = msg.show ? "inline-block" : "none";
       break;
     }
 
@@ -2768,14 +3270,143 @@ async function handlePeerMessage(msg) {
       break;
     }
 
+    case "ai_speech_start": {
+      if (roomRole !== "guest") return;
+      clearGuestSpeechQueue();
+      const sp = SPEAKERS[msg.speakerIdx] || SPEAKERS[0];
+      const bodyEl = addSpeechCard(sp, msg.metaLabel || "", msg.words || 0, !!msg.isJudge);
+      if (msg.isJudge && msg.fullText) {
+        bodyEl.textContent = msg.fullText;
+      }
+      const entryObj = {
+        role: msg.isJudge ? "JUDGE" : sp.role,
+        header: msg.header || `${sp.role} (${sp.benchFull})`,
+        text: msg.fullText || ""
+      };
+      transcriptEntries.push(entryObj);
+      guestActiveCard = {
+        speakerIdx: msg.speakerIdx,
+        bodyEl,
+        lastSpan: null,
+        entryObj,
+        poiDiv: null,
+        isJudge: !!msg.isJudge
+      };
+      skipSpeechBtn.disabled = false;
+      transcriptFeed.scrollTop = transcriptFeed.scrollHeight;
+      break;
+    }
+
+    case "ai_speech_sentence": {
+      if (roomRole !== "guest") return;
+      if (msg.floorText) floorStatus.textContent = msg.floorText;
+      if (msg.floorClass) floorStatus.className = msg.floorClass;
+      guestPoiContext = msg.guestCanPoi ? "ai" : null;
+      callPoiBtn.disabled = !msg.guestCanPoi;
+
+      let span = null;
+      if (guestActiveCard && !guestActiveCard.isJudge) {
+        if (guestActiveCard.lastSpan) guestActiveCard.lastSpan.className = "";
+        span = document.createElement("span");
+        span.textContent = (msg.sentence || "") + " ";
+        guestActiveCard.bodyEl.appendChild(span);
+        guestActiveCard.lastSpan = span;
+        guestActiveCard.entryObj.text = (guestActiveCard.entryObj.text + " " + (msg.sentence || "")).trim();
+        transcriptFeed.scrollTop = transcriptFeed.scrollHeight;
+      }
+      const voiceIdx = msg.isJudge ? JUDGE_VOICE_IDX : msg.speakerIdx;
+      enqueueGuestSentence(msg.sentence || "", voiceIdx, span);
+      break;
+    }
+
+    case "ai_poi_start": {
+      if (roomRole !== "guest") return;
+      clearGuestSpeechQueue();
+      callPoiBtn.disabled = true;
+      guestPoiContext = null;
+      if (msg.floorText) {
+        floorStatus.textContent = msg.floorText;
+        floorStatus.className = "status-pill poi-open";
+      }
+      if (guestActiveCard && guestActiveCard.bodyEl) {
+        const poiDiv = document.createElement("div");
+        poiDiv.className = "poi-inline";
+        poiDiv.textContent = `✋ ${msg.askerName}'s POI${msg.cutoffNote || ""}: "${msg.userPoi}" — (${msg.role} responding...)`;
+        guestActiveCard.bodyEl.appendChild(poiDiv);
+        guestActiveCard.poiDiv = poiDiv;
+        transcriptFeed.scrollTop = transcriptFeed.scrollHeight;
+      }
+      break;
+    }
+
+    case "ai_poi_reply": {
+      if (roomRole !== "guest") return;
+      if (guestActiveCard && guestActiveCard.poiDiv) {
+        guestActiveCard.poiDiv.textContent = `✋ ${msg.askerName}'s POI${msg.cutoffNote || ""}: "${msg.userPoi}"\n↳ ${msg.role}: ${msg.reply}`;
+        transcriptFeed.scrollTop = transcriptFeed.scrollHeight;
+      }
+      if (!isMuted && msg.reply) {
+        enqueueGuestSentence(msg.reply, msg.speakerIdx);
+      }
+      break;
+    }
+
+    case "ai_speech_end": {
+      if (roomRole !== "guest") return;
+      guestPoiContext = null;
+      callPoiBtn.disabled = true;
+      if (guestActiveCard) {
+        if (guestActiveCard.lastSpan) guestActiveCard.lastSpan.className = "";
+        if (msg.fullText) {
+          guestActiveCard.entryObj.text = msg.fullText;
+          if (msg.skipped && !guestActiveCard.isJudge) {
+            clearGuestSpeechQueue();
+            guestActiveCard.bodyEl.textContent = msg.fullText;
+          }
+        }
+      }
+      break;
+    }
+
+    case "human_speech_start": {
+      ensureRemoteHumanLiveCard(msg.speakerIdx, msg.speakerName || remotePartnerName);
+      break;
+    }
+
+    case "human_speech_live": {
+      const rec = ensureRemoteHumanLiveCard(msg.speakerIdx, msg.speakerName || remotePartnerName);
+      const sp = SPEAKERS[msg.speakerIdx] || SPEAKERS[0];
+      const mins = Math.floor((msg.elapsedSec || 0) / 60);
+      const secs = String((msg.elapsedSec || 0) % 60).padStart(2, "0");
+      const cleanText = (msg.text || "").trim();
+      const interim = (msg.interim || "").trim();
+      if (cleanText || interim) {
+        rec.textSpan.textContent = cleanText + (cleanText && interim ? " " : "");
+        rec.interimSpan.textContent = interim;
+      } else {
+        rec.textSpan.textContent = `🎤 ${rec.speakerName} is speaking live...`;
+        rec.interimSpan.textContent = "";
+      }
+      if (rec.metaEl) {
+        rec.metaEl.textContent = `${rec.speakerName} • Live ${mins}:${secs} • ${countWords(cleanText + " " + interim)} words`;
+      }
+      const poiSuffix = (guestPoiContext === "human" || hostCanPoiGuest) ? " — Offer POI available" : "";
+      floorStatus.textContent = `🎤 ${rec.speakerName} (${sp.role}) speaking • ⏱ ${mins}:${secs} / 5:15${poiSuffix}`;
+      transcriptFeed.scrollTop = transcriptFeed.scrollHeight;
+      break;
+    }
+
     case "speech_delivered": {
       if (roomRole !== "guest") return;
       const sp = SPEAKERS[msg.speakerIdx] || SPEAKERS[0];
-      const bodyEl = addSpeechCard(sp, msg.metaLabel || "", msg.words || 0, !!msg.isJudge);
-      if (msg.customHeading) {
-        bodyEl.parentElement.querySelector(".speech-speaker").textContent = msg.customHeading;
+      let bodyEl = finalizeRemoteHumanLiveCard(msg.speakerIdx, msg.metaLabel || "", msg.words || 0, msg.text || "");
+      if (!bodyEl) {
+        bodyEl = addSpeechCard(sp, msg.metaLabel || "", msg.words || 0, !!msg.isJudge);
+        if (msg.customHeading) {
+          bodyEl.parentElement.querySelector(".speech-speaker").textContent = msg.customHeading;
+        }
+        bodyEl.textContent = msg.text || "";
       }
-      bodyEl.textContent = msg.text || "";
       transcriptEntries.push({
         role: msg.isJudge ? "JUDGE" : sp.role,
         header: msg.header || `${sp.role} (${sp.benchFull})`,
@@ -2822,6 +3453,7 @@ async function handlePeerMessage(msg) {
 
     case "guest_poi_open": {
       if (roomRole !== "guest") return;
+      clearGuestSpeechQueue();
       guestWaitingForPoiAck = false;
       callPoiBtn.disabled = true;
       const poiRes = await promptUserForPoi();
@@ -2850,8 +3482,9 @@ async function handlePeerMessage(msg) {
     case "guest_turn_start": {
       if (roomRole !== "guest") return;
       stopDrillAudio();
-      hardCancelSpeech();
+      clearGuestSpeechQueue();
       callPoiBtn.disabled = true;
+      skipSpeechBtn.disabled = true;
       guestPoiContext = null;
       renderBenches(msg.speakerIdx, msg.speakerIdx - 1);
       floorStatus.textContent = `🎤 Floor is YOURS (${SPEAKERS[msg.speakerIdx].role})`;
@@ -2875,9 +3508,11 @@ async function handlePeerMessage(msg) {
 
     case "debate_end": {
       if (roomRole !== "guest") return;
+      if (msg.stopped) clearGuestSpeechQueue();
       callPoiBtn.disabled = true;
       guestPoiContext = null;
       if (cancelActivePrompt) cancelActivePrompt();
+      setGuestDebateControlsRunning(false);
       renderBenches(-1, msg.completedUpTo ?? 7);
       floorStatus.textContent = msg.stopped ? "⏹ Debate Stopped" : "✅ Debate Complete!";
       floorStatus.className = "status-pill";
@@ -2901,11 +3536,14 @@ function hostPartnerRoom() {
   roomCodeText.textContent = currentRoomCode;
   setRoomStatusUI("Connecting...", "waiting");
   roomPeerLabel.textContent = "Creating room...";
+  updateRoomVoiceUI();
+  ensureLocalVoiceStream(false); // Request mic right on click gesture for instant live voice!
 
-  peerObj = new Peer(PEER_PREFIX + currentRoomCode);
+  peerObj = new Peer(PEER_PREFIX + currentRoomCode, PEER_CONFIG);
+  attachIncomingCallListener(peerObj);
   peerObj.on("open", () => {
     setRoomStatusUI("Waiting for partner", "waiting");
-    roomPeerLabel.textContent = "Share the code above with your partner.";
+    roomPeerLabel.textContent = "Share the code or invite link above with your partner.";
   });
   peerObj.on("connection", (conn) => {
     if (peerConn && peerConn.open) {
@@ -2943,10 +3581,14 @@ function joinPartnerRoom() {
   roomCodeDisplayBox.style.display = "none";
   localPartnerNameBox.style.display = "none";
   applyGuestControlLock(true);
+  closeSettings(); // Guest uses host's API key — no need to show Settings drawer!
   setRoomStatusUI("Joining...", "waiting");
   roomPeerLabel.textContent = `Connecting to ${code}...`;
+  updateRoomVoiceUI();
+  ensureLocalVoiceStream(false); // Request mic right on Join gesture so live voice connects immediately!
 
-  peerObj = new Peer();
+  peerObj = new Peer(undefined, PEER_CONFIG);
+  attachIncomingCallListener(peerObj);
   peerObj.on("open", () => {
     const conn = peerObj.connect(PEER_PREFIX + code, { reliable: true });
     attachPeerDataHandlers(conn);
@@ -2978,6 +3620,15 @@ joinRoomBtn.addEventListener("click", joinPartnerRoom);
 joinRoomCodeInput.addEventListener("keydown", (e) => { if (e.key === "Enter") joinPartnerRoom(); });
 localPartnerBtn.addEventListener("click", startLocalPartnerMode);
 leaveRoomBtn.addEventListener("click", () => teardownPartnerRoom(false));
+roomVoiceMuteBtn.addEventListener("click", toggleRoomMicMute);
+floorRoomMicBtn.addEventListener("click", toggleRoomMicMute);
+roomVoiceReconnectBtn.addEventListener("click", () => startRoomVoiceCall(true));
+unlockRemoteAudioBtn.addEventListener("click", unlockRemotePartnerAudio);
+floorUnlockAudioBtn.addEventListener("click", unlockRemotePartnerAudio);
+
+window.addEventListener("beforeunload", () => {
+  if (roomRole === "host" || roomRole === "guest") teardownPartnerRoom(false);
+});
 
 copyRoomCodeBtn.addEventListener("click", async () => {
   if (!currentRoomCode) return;
@@ -2987,6 +3638,32 @@ copyRoomCodeBtn.addEventListener("click", async () => {
     setTimeout(() => { copyRoomCodeBtn.textContent = "Copy"; }, 1400);
   } catch (_) {}
 });
+
+copyInviteLinkBtn.addEventListener("click", async () => {
+  if (!currentRoomCode) return;
+  const inviteUrl = (window.location.protocol === "http:" || window.location.protocol === "https:")
+    ? `${window.location.origin}${window.location.pathname}?room=${currentRoomCode}`
+    : currentRoomCode;
+  try {
+    await navigator.clipboard.writeText(inviteUrl);
+    copyInviteLinkBtn.textContent = "Copied!";
+    setTimeout(() => { copyInviteLinkBtn.textContent = "Link"; }, 1400);
+  } catch (_) {}
+});
+
+// Auto-fill Partner Room invite code from URL (?room=ABC123)
+(function checkInviteRoomParam() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const code = (params.get("room") || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (code.length >= 4) {
+      setSessionMode("partner");
+      joinRoomCodeInput.value = code;
+      closeSettings();
+      setRoomStatusUI("Invite Ready", "waiting");
+    }
+  } catch (_) {}
+})();
 
 myDisplayNameInput.addEventListener("input", () => {
   localStorage.setItem("bp_display_name", myDisplayNameInput.value.trim());
@@ -3285,6 +3962,10 @@ bankMotionBtn.addEventListener("click", () => {
 });
 
 newsMotionBtn.addEventListener("click", async () => {
+  if (roomRole === "guest" && isRemotePeerConnected() && NEWS_MOTIONS.length === 0 && !apiKeyInput.value.trim()) {
+    sendPeerMsg({ type: "req_news_motion" });
+    return;
+  }
   const item = await getOrGenerateNewsMotion(newsMotionBtn, "Breaking News");
   if (!item) return;
   motionInput.value = item.motion;
@@ -3302,6 +3983,10 @@ motionInput.addEventListener("input", () => {
 });
 
 aiMotionBtn.addEventListener("click", async () => {
+  if (roomRole === "guest" && isRemotePeerConnected() && !apiKeyInput.value.trim()) {
+    sendPeerMsg({ type: "req_ai_motion" });
+    return;
+  }
   if (!apiKeyInput.value.trim()) {
     needApiKey();
     return;
@@ -3332,18 +4017,25 @@ function renderPrepClock() {
   prepClockDisplay.className = "prep-clock" + (prepSecondsLeft <= 60 ? " over" : (prepSecondsLeft <= 300 ? " warn" : ""));
 }
 
-function stopPrepTimer() {
+function stopPrepTimer(fromRemote = false) {
   if (prepInterval) {
     clearInterval(prepInterval);
     prepInterval = null;
   }
   prepToggleTimerBtn.textContent = prepSecondsLeft > 0 ? "▶ Resume Prep" : "▶ Start 15:00";
+  if (!fromRemote && isRemotePeerConnected()) {
+    sendPeerMsg({ type: "prep_sync", action: "pause", secondsLeft: prepSecondsLeft });
+  }
 }
 
-function startPrepTimer() {
+function startPrepTimer(fromRemote = false) {
+  if (prepInterval) clearInterval(prepInterval);
   if (prepSecondsLeft <= 0) prepSecondsLeft = 15 * 60;
   renderPrepClock();
   prepToggleTimerBtn.textContent = "⏸ Pause Prep";
+  if (!fromRemote && isRemotePeerConnected()) {
+    sendPeerMsg({ type: "prep_sync", action: "start", secondsLeft: prepSecondsLeft, motion: motionInput.value.trim() });
+  }
   prepInterval = setInterval(() => {
     prepSecondsLeft--;
     renderPrepClock();
@@ -3352,7 +4044,7 @@ function startPrepTimer() {
     } else if (prepSecondsLeft === 60) {
       speakSentenceBrowser("One minute remaining in prep time!", JUDGE_VOICE_IDX, false, true);
     } else if (prepSecondsLeft <= 0) {
-      stopPrepTimer();
+      stopPrepTimer(true);
       prepClockDisplay.textContent = "0:00";
       speakSentenceBrowser("Prep time is up! Please take your seats in the chamber.", JUDGE_VOICE_IDX, false, true);
     }
@@ -3366,6 +4058,9 @@ openPrepBtn.addEventListener("click", () => {
   prepRoom.classList.add("show");
   prepRoom.scrollIntoView({ behavior: "smooth", block: "nearest" });
   updatePartnerLabel();
+  if (isRemotePeerConnected()) {
+    sendPeerMsg({ type: "prep_sync", action: "open", motion: m });
+  }
 });
 
 prepToggleTimerBtn.addEventListener("click", () => {
@@ -3374,21 +4069,23 @@ prepToggleTimerBtn.addEventListener("click", () => {
 });
 
 prepReset15Btn.addEventListener("click", () => {
-  stopPrepTimer();
+  stopPrepTimer(true);
   prepSecondsLeft = 15 * 60;
   renderPrepClock();
   prepToggleTimerBtn.textContent = "▶ Start 15:00";
+  if (isRemotePeerConnected()) sendPeerMsg({ type: "prep_sync", action: "reset", secondsLeft: prepSecondsLeft });
 });
 
 prepReset5Btn.addEventListener("click", () => {
-  stopPrepTimer();
+  stopPrepTimer(true);
   prepSecondsLeft = 5 * 60;
   renderPrepClock();
   prepToggleTimerBtn.textContent = "▶ Start 5:00";
+  if (isRemotePeerConnected()) sendPeerMsg({ type: "prep_sync", action: "reset", secondsLeft: prepSecondsLeft });
 });
 
 prepEnterChamberBtn.addEventListener("click", () => {
-  stopPrepTimer();
+  stopPrepTimer(true);
   prepRoom.classList.remove("show");
   runDebate();
 });
@@ -3765,9 +4462,17 @@ function setPausedState(paused) {
     pauseResolvers = [];
     pending.forEach(fn => fn());
   }
+
+  if (roomRole === "host" && isRemotePeerConnected()) {
+    sendPeerMsg({ type: "debate_pause_sync", paused: isPaused });
+  }
 }
 
 function togglePause() {
+  if (roomRole === "guest" && isRemotePeerConnected() && guestIsRunning) {
+    sendPeerMsg({ type: "req_toggle_pause" });
+    return;
+  }
   if (!isRunning || stopRequested) return;
   setPausedState(!isPaused);
 }
@@ -3776,12 +4481,24 @@ pauseBtn.addEventListener("click", togglePause);
 floorPauseBtn.addEventListener("click", togglePause);
 
 skipSpeechBtn.addEventListener("click", () => {
+  if (roomRole === "guest" && isRemotePeerConnected() && guestIsRunning) {
+    clearGuestSpeechQueue();
+    sendPeerMsg({ type: "req_skip_speech" });
+    return;
+  }
   if (isPaused) setPausedState(false);
   skipCurrentSpeech = true;
   hardCancelSpeech();
+  if (roomRole === "host" && isRemotePeerConnected()) {
+    sendPeerMsg({ type: "speech_skip_sync" });
+  }
 });
 
 skipToFeedbackBtn.addEventListener("click", () => {
+  if (roomRole === "guest" && isRemotePeerConnected() && guestIsRunning) {
+    sendPeerMsg({ type: "req_skip_to_feedback" });
+    return;
+  }
   if (!isRunning || stopRequested) return;
   skipToFeedback = true;
   skipCurrentSpeech = true;
@@ -3790,6 +4507,9 @@ skipToFeedbackBtn.addEventListener("click", () => {
   if (poiInterruptResolve) poiInterruptResolve();
   if (cancelActivePrompt) cancelActivePrompt();
   skipToFeedbackBtn.style.display = "none";
+  if (roomRole === "host" && isRemotePeerConnected()) {
+    sendPeerMsg({ type: "skip_feedback_btn", show: false });
+  }
 });
 
 // ==================== 9. CONTINUOUS AUTO-RECONNECTING VOICE RECORDING ====================
@@ -3842,6 +4562,7 @@ function initSharedRecognition() {
         userSpeechInput.scrollTop = userSpeechInput.scrollHeight;
         updateUserWordCounter();
       }
+      if (activeHumanSpeechEmitter) activeHumanSpeechEmitter();
     } else if (activeRecTarget === "poi") {
       rawInterimByTarget.poi = interimText.trim();
       poiInterim.textContent = interimText ? `🎙️ Hearing: "${interimText.trim()}"` : "";
@@ -4074,7 +4795,10 @@ function updateUserWordCounter() {
   userWordCount.textContent = w;
   userWordCount.className = w > MAX_WORDS ? "meter-over" : (w > 600 ? "meter-warn" : "");
 }
-userSpeechInput.addEventListener("input", updateUserWordCounter);
+userSpeechInput.addEventListener("input", () => {
+  updateUserWordCounter();
+  if (activeHumanSpeechEmitter) activeHumanSpeechEmitter();
+});
 
 function addSpeechCard(speakerObj, subtitle, wordCountNum, isJudge = false) {
   const div = document.createElement("div");
@@ -4371,6 +5095,29 @@ function runUserSpeechTurn(idx, rawSavedPoi, poiDelaySec, speakerNameOverride = 
       showIncomingPoiOffer(poiText, `${fromName} (${fromRole})`);
     };
 
+    // Stream live typed/dictated speech words & timer to remote partner so both screens match in real time!
+    let liveEmitTimer = null;
+    const myTurnSpeakerName = speakerNameOverride || getMyDisplayName();
+    const sendLiveHumanSpeechNow = () => {
+      if (!isRemotePeerConnected()) return;
+      sendPeerMsg({
+        type: "human_speech_live",
+        speakerIdx: idx,
+        speakerName: myTurnSpeakerName,
+        text: userSpeechInput.value,
+        interim: rawInterimByTarget.speech || "",
+        elapsedSec: elapsed
+      });
+    };
+    activeHumanSpeechEmitter = () => {
+      if (!isRemotePeerConnected()) return;
+      if (liveEmitTimer) return;
+      liveEmitTimer = setTimeout(() => {
+        liveEmitTimer = null;
+        sendLiveHumanSpeechNow();
+      }, 260);
+    };
+
     const clockInterval = setInterval(() => {
       if (isPaused) return;
       elapsed++;
@@ -4378,6 +5125,9 @@ function runUserSpeechTurn(idx, rawSavedPoi, poiDelaySec, speakerNameOverride = 
       const secs = String(elapsed % 60).padStart(2, "0");
       userTimer.textContent = `${mins}:${secs}`;
       userTimer.className = elapsed > MAX_SECONDS ? "meter-over" : (elapsed > 285 ? "meter-warn" : "");
+      if (isRemotePeerConnected() && (elapsed % 2 === 0)) {
+        sendLiveHumanSpeechNow();
+      }
 
       if (activeIncomingPoi && !poiTriggered && elapsed >= poiDelaySec && elapsed < (MAX_SECONDS - 45)) {
         poiTriggered = true;
@@ -4394,6 +5144,7 @@ function runUserSpeechTurn(idx, rawSavedPoi, poiDelaySec, speakerNameOverride = 
       const cur = userSpeechInput.value;
       userSpeechInput.value = cur + (cur ? "\n" : "") + `[Took ${activeIncomingFrom} POI: "${activeIncomingPoi}"]\n`;
       updateUserWordCounter();
+      sendLiveHumanSpeechNow();
 
       await speakPoiAloud(activeIncomingPoi, oppVoiceIdx);
       userSpeechInput.focus();
@@ -4412,6 +5163,8 @@ function runUserSpeechTurn(idx, rawSavedPoi, poiDelaySec, speakerNameOverride = 
     const finishTurn = () => {
       cancelActivePrompt = null;
       liveHumanPoiHandler = null;
+      activeHumanSpeechEmitter = null;
+      if (liveEmitTimer) { clearTimeout(liveEmitTimer); liveEmitTimer = null; }
       clearIncomingOfferTimer();
       clearInterval(clockInterval);
       stopMic();
@@ -4471,7 +5224,13 @@ function waitForRemoteGuestPoi() {
 
 async function runDebate() {
   if (sessionMode === "partner" && roomRole === "guest") {
-    alert("The host starts the round — sit tight!");
+    if (!isRemotePeerConnected()) {
+      alert("Connect to your host's room first!");
+      return;
+    }
+    floorStatus.textContent = "⏳ Starting round...";
+    floorStatus.className = "status-pill";
+    sendPeerMsg({ type: "req_start_debate" });
     return;
   }
   if (sessionMode === "partner" && roomRole === "none") {
@@ -4483,11 +5242,14 @@ async function runDebate() {
     return;
   }
   if (!apiKeyInput.value.trim()) {
+    if (roomRole === "host" && isRemotePeerConnected()) {
+      sendPeerMsg({ type: "host_alert", message: "The host needs to paste a Gemini API key in Settings before starting." });
+    }
     needApiKey();
     return;
   }
 
-  stopPrepTimer();
+  stopPrepTimer(true);
   prepRoom.classList.remove("show");
 
   let motion = motionInput.value.trim();
@@ -4500,6 +5262,7 @@ async function runDebate() {
   stopRequested = false;
   skipToFeedback = false;
   skipCurrentSpeech = false;
+  remoteHumanLiveCards = {};
   setPausedState(false);
   startBtn.disabled = true;
   pauseBtn.disabled = false;
@@ -4612,11 +5375,9 @@ On the very last line, write "NEXT_POI: " followed by ONE sharp 15-word Point of
       renderBenches(i, i - 1);
 
       // Show "Skip to Feedback" once ALL human speakers have delivered their speeches!
-      if (latestHumanIdx >= 0 && i > latestHumanIdx) {
-        skipToFeedbackBtn.style.display = "inline-block";
-      } else {
-        skipToFeedbackBtn.style.display = "none";
-      }
+      const showSkipFeedback = (latestHumanIdx >= 0 && i > latestHumanIdx);
+      skipToFeedbackBtn.style.display = showSkipFeedback ? "inline-block" : "none";
+      sendPeerMsg({ type: "skip_feedback_btn", show: showSkipFeedback });
 
       if (hSeat) {
         // Generate an opposing AI POI only when opposing side isn't exclusively the other human (or in coop / 4-bench)
@@ -4645,6 +5406,7 @@ On the very last line, write "NEXT_POI: " followed by ONE sharp 15-word Point of
             floorText: `🎤 ${hSeat.name} (${s.role}) is speaking...`,
             floorClass: "status-pill"
           });
+          sendPeerMsg({ type: "human_speech_start", speakerIdx: i, speakerName: hSeat.name });
           if (allowGuestHumanPoi) {
             sendPeerMsg({ type: "human_poi_available", open: true, targetName: hSeat.name, targetRole: s.role });
           }
@@ -4661,6 +5423,7 @@ On the very last line, write "NEXT_POI: " followed by ONE sharp 15-word Point of
           skipSpeechBtn.disabled = true;
           hostCanPoiGuest = (partnerMatchMode === "versus" && isRemotePeerConnected());
           callPoiBtn.disabled = !hostCanPoiGuest;
+          ensureRemoteHumanLiveCard(i, hSeat.name);
 
           sendPeerMsg({
             type: "guest_turn_start",
@@ -4695,8 +5458,11 @@ On the very last line, write "NEXT_POI: " followed by ONE sharp 15-word Point of
 
         if (!stopRequested || (finalSpeech && finalSpeech !== "(Speaker yielded the floor.)" && finalSpeech !== "(Debate stopped.)")) {
           const shownWords = (finalSpeech && finalSpeech !== "(Speaker yielded the floor.)") ? Math.min(w, MAX_WORDS) : 0;
-          const bodyEl = addSpeechCard(s, humanMeta, shownWords);
-          bodyEl.textContent = fullText;
+          let bodyEl = finalizeRemoteHumanLiveCard(i, humanMeta, shownWords, fullText);
+          if (!bodyEl) {
+            bodyEl = addSpeechCard(s, humanMeta, shownWords);
+            bodyEl.textContent = fullText;
+          }
           transcriptEntries.push({
             role: s.role,
             header: humanHeader,
@@ -4769,6 +5535,16 @@ On the very last line, write "NEXT_POI: " followed by ONE sharp 15-word Point of
         };
         transcriptEntries.push(liveEntry);
 
+        // Immediately open matching live transcript card on Guest!
+        sendPeerMsg({
+          type: "ai_speech_start",
+          speakerIdx: i,
+          metaLabel: aiMeta,
+          words: actualWords,
+          header: liveEntry.header,
+          isJudge: false
+        });
+
         const localHumanOpposes = Object.values(humanSeats).some(h => h.isLocal && SPEAKERS[h.idx].side !== s.side);
         const guestHumanOpposes = isRemotePeerConnected() && Object.values(humanSeats).some(h => !h.isLocal && SPEAKERS[h.idx].side !== s.side);
         const canAnyHumanInterrupt = localHumanOpposes || guestHumanOpposes;
@@ -4803,14 +5579,12 @@ On the very last line, write "NEXT_POI: " followed by ONE sharp 15-word Point of
               floorStatus.textContent = `${currentFloorPrefix} • ⏱ ${formatClock(aiElapsedSec)} / ~${formatClock(estSec)}`;
               floorStatus.className = "status-pill poi-open";
               callPoiBtn.disabled = !localHumanOpposes;
-              if (guestHumanOpposes) sendPeerMsg({ type: "poi_window", open: true, role: s.role });
             } else {
               const protLabel = k < protectedStart ? "🔒 Protected 1st Min" : (k >= protectedEnd ? "🔒 Protected Final Min" : "🗣️ Speaking");
               currentFloorPrefix = `${protLabel} — ${s.role}`;
               floorStatus.textContent = `${currentFloorPrefix} • ⏱ ${formatClock(aiElapsedSec)} / ~${formatClock(estSec)}`;
               floorStatus.className = "status-pill protected";
               callPoiBtn.disabled = true;
-              if (guestHumanOpposes) sendPeerMsg({ type: "poi_window", open: false, role: s.role });
             }
 
             const span = document.createElement("span");
@@ -4819,6 +5593,18 @@ On the very last line, write "NEXT_POI: " followed by ONE sharp 15-word Point of
             bodyEl.appendChild(span);
             transcriptFeed.scrollTop = transcriptFeed.scrollHeight;
             deliveredWithPois += sentence + " ";
+
+            // Stream sentence live to Guest so Guest sees AND hears every AI speech simultaneously!
+            sendPeerMsg({
+              type: "ai_speech_sentence",
+              speakerIdx: i,
+              k,
+              sentence,
+              floorText: floorStatus.textContent,
+              floorClass: floorStatus.className,
+              guestCanPoi: inPoiWindow && guestHumanOpposes,
+              isJudge: false
+            });
 
             let interrupted = false;
             window.__poiRequestedBy = "host";
@@ -4864,6 +5650,14 @@ On the very last line, write "NEXT_POI: " followed by ONE sharp 15-word Point of
                 poiDiv.textContent = `✋ ${poiAskerName}'s POI${cutoffNote}: "${userPoi}" — (${s.role} responding...)`;
                 bodyEl.appendChild(poiDiv);
                 transcriptFeed.scrollTop = transcriptFeed.scrollHeight;
+                sendPeerMsg({
+                  type: "ai_poi_start",
+                  askerName: poiAskerName,
+                  userPoi,
+                  cutoffNote,
+                  role: s.role,
+                  floorText: floorStatus.textContent
+                });
 
                 const poiPrompt = `Motion: ${motion}
 ${buildStanceGuide(motion, s.side)}
@@ -4879,6 +5673,15 @@ Either accept ('Point taken!' + a direct 2-sentence rebuttal that ACTUALLY answe
 
                 const remaining = sentences.slice(k + 1).join(" ");
                 liveEntry.text = (deliveredWithPois + remaining).trim();
+                sendPeerMsg({
+                  type: "ai_poi_reply",
+                  speakerIdx: i,
+                  askerName: poiAskerName,
+                  userPoi,
+                  cutoffNote,
+                  role: s.role,
+                  reply: poiReply
+                });
 
                 await speakPoiAloud(poiReply, i);
               } else if (!stopRequested && !skipCurrentSpeech) {
@@ -4905,22 +5708,19 @@ Either accept ('Point taken!' + a direct 2-sentence rebuttal that ACTUALLY answe
           if (guestHumanOpposes) sendPeerMsg({ type: "poi_window", open: false, role: s.role });
         }
 
-        // Send completed AI speech (with any POIs) to Guest's transcript!
+        // Finalize synced AI speech card on Guest (fills full text cleanly if voice was skipped!)
         sendPeerMsg({
-          type: "speech_delivered",
+          type: "ai_speech_end",
           speakerIdx: i,
-          metaLabel: aiMeta,
-          words: actualWords,
-          text: liveEntry.text,
-          isJudge: false,
-          header: liveEntry.header,
-          readAloud: false
+          fullText: liveEntry.text,
+          skipped: skipCurrentSpeech || stopRequested || skipToFeedback
         });
       }
     }
 
     // CHAIR JUDGE OA
     skipToFeedbackBtn.style.display = "none";
+    sendPeerMsg({ type: "skip_feedback_btn", show: false });
     if (!stopRequested) {
       const doneUpTo = skipToFeedback ? Math.max(0, latestHumanIdx) : (endIdx - 1);
       renderBenches(-1, doneUpTo);
@@ -4997,14 +5797,13 @@ ${getFullTranscriptText()}`;
         bodyEl.textContent = verdict;
         transcriptEntries.push({ header: "CHAIR JUDGE VERDICT", text: verdict });
         sendPeerMsg({
-          type: "speech_delivered",
-          speakerIdx: 0,
+          type: "ai_speech_start",
+          speakerIdx: JUDGE_VOICE_IDX,
           metaLabel: "Chair Judge",
           words: countWords(verdict),
-          text: verdict,
-          isJudge: true,
           header: "CHAIR JUDGE VERDICT",
-          readAloud: true
+          isJudge: true,
+          fullText: verdict
         });
 
         // Carry human's chamber speech + Chair Judge feedback straight into the "Speech Redo & Compress" drill!
@@ -5024,6 +5823,15 @@ ${getFullTranscriptText()}`;
           if (stopRequested || skipCurrentSpeech) break;
           await waitIfPaused();
           if (stopRequested || skipCurrentSpeech) break;
+          sendPeerMsg({
+            type: "ai_speech_sentence",
+            speakerIdx: JUDGE_VOICE_IDX,
+            sentence: js,
+            floorText: "⚖️ Delivering Oral Adjudication",
+            floorClass: "status-pill",
+            guestCanPoi: false,
+            isJudge: true
+          });
           while (!stopRequested && !skipCurrentSpeech) {
             const res = await speakSentenceBrowser(js, JUDGE_VOICE_IDX, false, false);
             if (res.paused && !stopRequested && !skipCurrentSpeech) {
@@ -5036,6 +5844,7 @@ ${getFullTranscriptText()}`;
             break;
           }
         }
+        sendPeerMsg({ type: "ai_speech_end", speakerIdx: JUDGE_VOICE_IDX, fullText: verdict, skipped: skipCurrentSpeech || stopRequested });
       }
       floorStatus.textContent = "✅ Debate Complete!";
       floorStatus.className = "status-pill";
@@ -5052,7 +5861,7 @@ ${getFullTranscriptText()}`;
     isRunning = false;
     hostCanPoiGuest = false;
     setPausedState(false);
-    startBtn.disabled = (roomRole === "guest");
+    startBtn.disabled = false;
     pauseBtn.disabled = true;
     floorPauseBtn.disabled = true;
     stopBtn.disabled = true;
@@ -5066,6 +5875,11 @@ ${getFullTranscriptText()}`;
 startBtn.addEventListener("click", runDebate);
 
 stopBtn.addEventListener("click", () => {
+  if (roomRole === "guest" && isRemotePeerConnected() && guestIsRunning) {
+    clearGuestSpeechQueue();
+    sendPeerMsg({ type: "req_stop_debate" });
+    return;
+  }
   stopRequested = true;
   skipCurrentSpeech = true;
   setPausedState(false);
